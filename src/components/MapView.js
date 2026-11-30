@@ -161,17 +161,45 @@ function useContinuousHeading(heading, enabled) {
 // mode switches off. It must not depend on a freshly built array or on raw GPS
 // values: that re-ran flyTo on every render, which made the map shake and
 // undid the user's own drag/pinch gestures.
-function ChangeView({ lat, lon, focusKey, showRoute, navigationMode }) {
+function ChangeView({
+  lat,
+  lon,
+  focusKey,
+  userLat,
+  userLon,
+  recenterSignal,
+  showRoute,
+  navigationMode,
+}) {
   const map = useMap();
 
-  // Always holds the latest target without being an effect dependency
+  // Always hold the latest targets without being effect dependencies
   const latestRef = useRef([lat, lon]);
   latestRef.current = [lat, lon];
+
+  const userRef = useRef(null);
+  userRef.current =
+    Number.isFinite(userLat) && Number.isFinite(userLon)
+      ? [userLat, userLon]
+      : null;
 
   useEffect(() => {
     if (showRoute || navigationMode) return;
     map.flyTo(latestRef.current, 15, { duration: 1.5 });
   }, [focusKey, showRoute, navigationMode, map]);
+
+  // The parent bumps `recenterSignal` every time the "my location" button is
+  // pressed, so it works even if the map is already focused on the user's
+  // location, or the user has dragged away from it.
+  const lastSignalRef = useRef(recenterSignal);
+
+  useEffect(() => {
+    if (recenterSignal === lastSignalRef.current) return;
+    lastSignalRef.current = recenterSignal;
+
+    if (navigationMode || !userRef.current) return;
+    map.flyTo(userRef.current, 15, { duration: 1 });
+  }, [recenterSignal, navigationMode, map]);
 
   return null;
 }
@@ -265,6 +293,7 @@ function MapView({
   navigationMode,
   heading,
   offRouteSound,
+  recenterSignal = 0,
 }) {
   const [routeCoords, setRouteCoords] = useState([]);
 
@@ -290,21 +319,33 @@ function MapView({
 
   const hasUserLocation = Boolean(userLocation);
 
-  const centerLat = searchedLocation
-    ? Number(searchedLocation.lat)
+  // The destination is frozen while navigating: if searchedLocation changes
+  // mid-navigation, the route, destination pin and rerouting keep using the
+  // destination the trip started with.
+  const destinationRef = useRef(searchedLocation);
+  if (!navigationMode) {
+    destinationRef.current = searchedLocation;
+  }
+  const destination = destinationRef.current;
+
+  const userLat = userLocation ? Number(userLocation.lat) : null;
+  const userLon = userLocation ? Number(userLocation.lon) : null;
+
+  const centerLat = destination
+    ? Number(destination.lat)
     : userLocation
-    ? Number(userLocation.lat)
+    ? userLat
     : 22.5726;
 
-  const centerLon = searchedLocation
-    ? Number(searchedLocation.lon)
+  const centerLon = destination
+    ? Number(destination.lon)
     : userLocation
-    ? Number(userLocation.lon)
+    ? userLon
     : 88.3639;
 
   // Changes only when the map should re-focus: a new search result, or the
   // first time the user's location becomes known. NOT on every GPS update.
-  const focusKey = searchedLocation
+  const focusKey = destination
     ? `search:${centerLat},${centerLon}`
     : hasUserLocation
     ? "user"
@@ -400,7 +441,7 @@ function MapView({
   useEffect(() => {
     const start = userLocationRef.current;
 
-    if (!showRoute || !start || !searchedLocation) {
+    if (!showRoute || !start || !destination) {
       setRouteCoords([]);
       return;
     }
@@ -410,7 +451,7 @@ function MapView({
     const fetchRoute = async () => {
       try {
         const response = await fetch(
-          `https://router.project-osrm.org/route/v1/driving/${start.lon},${start.lat};${searchedLocation.lon},${searchedLocation.lat}?overview=full&geometries=geojson`
+          `https://router.project-osrm.org/route/v1/driving/${start.lon},${start.lat};${destination.lon},${destination.lat}?overview=full&geometries=geojson`
         );
 
         const data = await response.json();
@@ -436,7 +477,7 @@ function MapView({
     return () => {
       cancelled = true;
     };
-  }, [showRoute, hasUserLocation, searchedLocation, navigationMode, routeVersion]);
+  }, [showRoute, hasUserLocation, destination, navigationMode, routeVersion]);
 
   // Off-route detection
   useEffect(() => {
@@ -538,6 +579,9 @@ function MapView({
             lat={centerLat}
             lon={centerLon}
             focusKey={focusKey}
+            userLat={userLat}
+            userLon={userLon}
+            recenterSignal={recenterSignal}
             showRoute={showRoute}
             navigationMode={navigationMode}
           />
@@ -573,15 +617,12 @@ function MapView({
             </>
           )}
 
-          {searchedLocation && (
+          {destination && (
             <Marker
-              position={[
-                Number(searchedLocation.lat),
-                Number(searchedLocation.lon),
-              ]}
+              position={[Number(destination.lat), Number(destination.lon)]}
               icon={searchLocationIcon}
             >
-              <Popup>{searchedLocation.display_name}</Popup>
+              <Popup>{destination.display_name}</Popup>
             </Marker>
           )}
 
