@@ -156,16 +156,22 @@ function useContinuousHeading(heading, enabled) {
 // Map helper components (must live inside <MapContainer>)
 // ---------------------------------------------------------------------------
 
-function ChangeView({ center, showRoute, navigationMode }) {
+// Flies the map to the target ONLY when focusKey changes (a new search result,
+// or the first time the user's location is known) or when navigation/route
+// mode switches off. It must not depend on a freshly built array or on raw GPS
+// values: that re-ran flyTo on every render, which made the map shake and
+// undid the user's own drag/pinch gestures.
+function ChangeView({ lat, lon, focusKey, showRoute, navigationMode }) {
   const map = useMap();
 
+  // Always holds the latest target without being an effect dependency
+  const latestRef = useRef([lat, lon]);
+  latestRef.current = [lat, lon];
+
   useEffect(() => {
-    if (!showRoute && !navigationMode) {
-      map.flyTo(center, 15, {
-        duration: 1.5,
-      });
-    }
-  }, [center, map, showRoute, navigationMode]);
+    if (showRoute || navigationMode) return;
+    map.flyTo(latestRef.current, 15, { duration: 1.5 });
+  }, [focusKey, showRoute, navigationMode, map]);
 
   return null;
 }
@@ -284,11 +290,28 @@ function MapView({
 
   const hasUserLocation = Boolean(userLocation);
 
-  const center = searchedLocation
-    ? [Number(searchedLocation.lat), Number(searchedLocation.lon)]
+  const centerLat = searchedLocation
+    ? Number(searchedLocation.lat)
     : userLocation
-    ? [Number(userLocation.lat), Number(userLocation.lon)]
-    : [22.5726, 88.3639];
+    ? Number(userLocation.lat)
+    : 22.5726;
+
+  const centerLon = searchedLocation
+    ? Number(searchedLocation.lon)
+    : userLocation
+    ? Number(userLocation.lon)
+    : 88.3639;
+
+  // Changes only when the map should re-focus: a new search result, or the
+  // first time the user's location becomes known. NOT on every GPS update.
+  const focusKey = searchedLocation
+    ? `search:${centerLat},${centerLon}`
+    : hasUserLocation
+    ? "user"
+    : "default";
+
+  // Only used as MapContainer's initial center
+  const center = [centerLat, centerLon];
 
   // Keep the latest location in a ref so the route request below can read it
   // without re-running on every GPS update
@@ -512,7 +535,9 @@ function MapView({
           style={{ width: "100%", height: "100%" }}
         >
           <ChangeView
-            center={center}
+            lat={centerLat}
+            lon={centerLon}
+            focusKey={focusKey}
             showRoute={showRoute}
             navigationMode={navigationMode}
           />
