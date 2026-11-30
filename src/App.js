@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 import "./App.css";
 
@@ -35,6 +35,20 @@ function App() {
     isLoadingNavigation,
     setIsLoadingNavigation,
   ] = useState(false);
+
+  // Bumped every time the "my location" button is pressed. MapView flies to
+  // the user's location whenever this number changes.
+  const [recenterSignal, setRecenterSignal] =
+    useState(0);
+
+  // True while navigation is starting or running. A ref (not just state) so
+  // async handlers like handleSearch see the latest value after an await.
+  const navigationLockedRef = useRef(false);
+
+  useEffect(() => {
+    navigationLockedRef.current =
+      navigationMode || isLoadingNavigation;
+  }, [navigationMode, isLoadingNavigation]);
 
   useEffect(() => {
     const watchId =
@@ -114,6 +128,9 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let handleOrientation = null;
+    let cancelled = false;
+
     const enableOrientation =
       async () => {
         try {
@@ -135,7 +152,9 @@ function App() {
             }
           }
 
-          const handleOrientation =
+          if (cancelled) return;
+
+          handleOrientation =
             (event) => {
               let currentHeading = 0;
 
@@ -172,16 +191,28 @@ function App() {
 
     enableOrientation();
 
+    // Remove the same function that was added (the old cleanup passed a new
+    // empty function, which removed nothing)
     return () => {
-      window.removeEventListener(
-        "deviceorientation",
-        () => {}
-      );
+      cancelled = true;
+
+      if (handleOrientation) {
+        window.removeEventListener(
+          "deviceorientation",
+          handleOrientation,
+          true
+        );
+      }
     };
   }, []);
 
   const handleSearch =
     async (query) => {
+      // Don't let a search change the destination while navigating
+      if (navigationLockedRef.current) {
+        return;
+      }
+
       let result =
         await searchLocation(query);
 
@@ -205,6 +236,11 @@ function App() {
         }
       }
 
+      // Navigation may have started while the search was in flight
+      if (navigationLockedRef.current) {
+        return;
+      }
+
       if (result) {
         setSearchedLocation(
           result
@@ -223,6 +259,12 @@ function App() {
     };
 
   const getMyLocation = () => {
+    // While navigating the map already follows you, and this button must not
+    // end the trip
+    if (navigationLockedRef.current) {
+      return;
+    }
+
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setUserLocation({
@@ -235,6 +277,10 @@ function App() {
         setShowRoute(false);
 
         setNavigationMode(false);
+
+        // Tell MapView to fly to the user's location, even if it is already
+        // focused there or the user has dragged/pinched away
+        setRecenterSignal((n) => n + 1);
       },
       () => {
         alert(
@@ -359,6 +405,9 @@ function App() {
         }
         heading={heading}
         offRouteSound={wawawa}
+        recenterSignal={
+          recenterSignal
+        }
       />
 
     </div>
