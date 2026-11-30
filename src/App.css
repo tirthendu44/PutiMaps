@@ -1,7 +1,25 @@
+:root {
+  /* Distance of the floating buttons from the screen edge */
+  --edge: 20px;
+
+  /* Space reserved for notches, rounded corners and the home indicator.
+     These are 0 unless the viewport meta tag includes viewport-fit=cover. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+}
+
+html {
+  /* Stop iOS from resizing text when the phone is rotated */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 html,
@@ -12,27 +30,47 @@ body,
   font-family: Arial, sans-serif;
 }
 
+body {
+  /* A full-screen map shouldn't scroll or rubber-band the page behind it */
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .app {
   position: relative;
-  width: 100vw;
+  width: 100%;
   height: 100vh;
+  /* dvh follows the mobile browser's collapsing address bar; 100vh above
+     is the fallback for browsers that don't support it */
+  height: 100dvh;
 }
 
 .map-container {
   width: 100%;
   height: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Buttons: no grey flash on tap, no double-tap-to-zoom delay */
+.search-wrapper button,
+.location-btn,
+.direction-btn,
+.drive-btn,
+.remove-location {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 /* Search Bar */
 
 .search-wrapper {
   position: absolute;
-  top: 15px;
+  top: calc(15px + var(--safe-top));
   left: 50%;
 
   transform: translateX(-50%);
 
-  width: 90%;
+  width: calc(100% - 24px - var(--safe-left) - var(--safe-right));
   max-width: 700px;
 
   z-index: 2000;
@@ -52,12 +90,15 @@ body,
 
 .search-wrapper input {
   flex: 1;
+  /* Lets the input shrink on narrow screens instead of pushing the button out */
+  min-width: 0;
 
   border: none;
   outline: none;
 
   padding: 15px 20px;
 
+  /* 16px or larger stops iOS Safari zooming the page when the field is focused */
   font-size: 16px;
 }
 
@@ -68,11 +109,15 @@ body,
   color: white;
 
   padding: 0 25px;
+  min-width: 56px;
+  min-height: 48px;
+
+  font-size: 16px;
 
   cursor: pointer;
 }
 
-.search-wrapper button:hover {
+.search-wrapper button:active {
   background: #1d4ed8;
 }
 
@@ -88,13 +133,23 @@ body,
   list-style: none;
 
   max-height: 250px;
+  /* Keep the list from running under the on-screen keyboard */
+  max-height: min(250px, 40dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
 .suggestions li {
-  padding: 12px 15px;
+  /* Comfortable tap target; place names from search can be very long */
+  padding: 14px 16px;
+  min-height: 44px;
+
+  font-size: 15px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 
   cursor: pointer;
 
@@ -105,7 +160,7 @@ body,
   border-bottom: none;
 }
 
-.suggestions li:hover {
+.suggestions li:active {
   background: #f5f5f5;
 }
 
@@ -114,7 +169,7 @@ body,
 .location-chip {
   position: absolute;
 
-  top: 85px;
+  top: calc(85px + var(--safe-top));
   left: 50%;
 
   transform: translateX(-50%);
@@ -125,7 +180,7 @@ body,
 
   border-radius: 20px;
 
-  max-width: 300px;
+  max-width: min(300px, calc(100% - 32px));
 
   white-space: nowrap;
   overflow: hidden;
@@ -139,38 +194,9 @@ body,
   font-weight: 500;
 }
 
-/* My Location Button */
-
-.location-btn {
-  position: absolute;
-
-  bottom: 20px;
-  left: 20px;
-
-  background: white;
-  color: #111;
-
-  border: none;
-
-  border-radius: 50px;
-
-  padding: 12px 18px;
-
-  cursor: pointer;
-
-  font-weight: 600;
-
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
-
-  z-index: 2000;
-}
-
-.location-btn:hover {
-  background: #f3f4f6;
-}
 .location-pill {
   position: absolute;
-  top: 85px;
+  top: calc(85px + var(--safe-top));
   left: 50%;
 
   transform: translateX(-50%);
@@ -185,11 +211,20 @@ body,
 
   border-radius: 25px;
 
-  box-shadow: 0 2px 12px rgba(0,0,0,.15);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
 
   z-index: 3000;
 
-  max-width: 80%;
+  max-width: calc(100% - 32px);
+}
+
+/* If the place name is in a span or p, truncate it rather than overflow */
+.location-pill span,
+.location-pill p {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .remove-location {
@@ -198,22 +233,35 @@ body,
 
   color: #666;
 
-  font-size: 18px;
+  font-size: 20px;
   font-weight: bold;
+  line-height: 1;
 
   cursor: pointer;
 
   padding: 0;
+
+  /* Bigger hit area so it's easy to tap */
+  min-width: 32px;
+  min-height: 32px;
+  flex-shrink: 0;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.remove-location:hover {
+.remove-location:active {
   color: red;
 }
+
+/* Floating round buttons (bottom-left) */
+
 .location-btn {
   position: absolute;
 
-  bottom: 20px;
-  left: 20px;
+  bottom: calc(var(--edge) + var(--safe-bottom));
+  left: calc(var(--edge) + var(--safe-left));
 
   width: 55px;
   height: 55px;
@@ -226,16 +274,15 @@ body,
   border-radius: 50%;
 
   background: white;
+  color: #111;
 
   cursor: pointer;
 
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 
-  z-index: 3000;
-}
+  transition: transform 0.15s ease;
 
-.location-btn:hover {
-  transform: scale(1.05);
+  z-index: 3000;
 }
 
 .location-icon {
@@ -243,11 +290,12 @@ body,
   height: 28px;
   object-fit: contain;
 }
+
 .direction-btn {
   position: absolute;
 
-  left: 20px;
-  bottom: 90px;
+  left: calc(var(--edge) + var(--safe-left));
+  bottom: calc(var(--edge) + 70px + var(--safe-bottom));
 
   width: 55px;
   height: 55px;
@@ -269,6 +317,8 @@ body,
 
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 
+  transition: transform 0.15s ease;
+
   z-index: 3000;
 }
 
@@ -280,11 +330,12 @@ body,
 
   display: block;
 }
+
 .drive-btn {
   position: absolute;
 
-  left: 20px;
-  bottom: 90px;
+  left: calc(var(--edge) + var(--safe-left));
+  bottom: calc(var(--edge) + 70px + var(--safe-bottom));
 
   width: 55px;
   height: 55px;
@@ -304,14 +355,22 @@ body,
 
   cursor: pointer;
 
+  transition: transform 0.15s ease;
+
   z-index: 4000;
 
-  box-shadow: 0 4px 12px rgba(0,0,0,.2);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 
-.drive-btn:hover {
-  transform: scale(1.05);
+/* Pressed feedback works on touch screens, where hover doesn't */
+.location-btn:active,
+.direction-btn:active,
+.drive-btn:active {
+  transform: scale(0.94);
 }
+
+/* Navigation loading overlay */
+
 .navigation-loader {
   position: fixed;
   inset: 0;
@@ -336,4 +395,65 @@ body,
   width: 90vw;
   max-width: 900px;
   height: auto;
+}
+
+/* Hover effects only for devices that actually hover (mouse), so they don't
+   get stuck "on" after a tap on a phone */
+@media (hover: hover) {
+  .search-wrapper button:hover {
+    background: #1d4ed8;
+  }
+
+  .suggestions li:hover {
+    background: #f5f5f5;
+  }
+
+  .remove-location:hover {
+    color: red;
+  }
+
+  .location-btn:hover,
+  .drive-btn:hover {
+    transform: scale(1.05);
+  }
+}
+
+/* Phones and other touch screens: pinch-to-zoom is available, and Leaflet's
+   +/- buttons sit top-left where the search bar is */
+@media (pointer: coarse) {
+  .leaflet-control-zoom {
+    display: none;
+  }
+}
+
+/* Small phones */
+@media (max-width: 480px) {
+  :root {
+    --edge: 14px;
+  }
+
+  .search-wrapper input {
+    padding: 13px 16px;
+  }
+
+  .search-wrapper button {
+    padding: 0 18px;
+  }
+
+  .location-chip {
+    font-size: 12px;
+    padding: 7px 14px;
+  }
+
+  .location-pill {
+    padding: 8px 14px;
+    gap: 8px;
+  }
+}
+
+/* Phones held sideways: little vertical room, so keep the suggestion list short */
+@media (max-height: 500px) {
+  .suggestions {
+    max-height: min(250px, 30dvh);
+  }
 }
