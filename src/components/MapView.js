@@ -1,6 +1,6 @@
 import {
   useEffect,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -20,81 +20,152 @@ import destinationMarker from "../assets/PinLocation.gif";
 import userMarker from "../assets/putiLocator.png";
 import userMarker2 from "../assets/user.png";
 
-const searchLocationIcon = new L.Icon({
-  iconUrl: destinationMarker,
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+// Further than this from the route counts as "off route"
+const OFF_ROUTE_METERS = 20;
+
+// Must come back within this distance before the next off-route event can fire.
+// Slightly smaller than OFF_ROUTE_METERS so GPS jitter right at the edge
+// doesn't produce a burst of warnings.
+const BACK_ON_ROUTE_METERS = 15;
+
+// The first two off-route warnings are cut short; later ones play in full
+const SHORT_WARNING_COUNT = 2;
+const SHORT_WARNING_MS = 1500;
+
+const ROTATION_TRANSITION = "transform 0.3s linear";
+
+// While navigating the map is rotated, which also rotates Leaflet's own
+// controls and popups. Hide those instead of showing them sideways.
+const NAV_MODE_CSS = `
+  .map-rotator .leaflet-control-container,
+  .map-rotator .leaflet-popup-pane {
+    display: none;
+  }
+`;
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+// Pins that live inside the rotating map are turned the opposite way by the
+// --map-rotation CSS variable (set on the rotating wrapper below), so they
+// stay upright on screen instead of tilting with the map.
+const searchLocationIcon = new L.DivIcon({
+  html: `<img src="${destinationMarker}" style="width:40px;height:40px;display:block;transform:rotate(var(--map-rotation, 0deg));transform-origin:50% 100%;transition:var(--map-rotation-transition, none);" />`,
+  className: "",
   iconSize: [40, 40],
   iconAnchor: [20, 40],
   popupAnchor: [0, -40],
 });
 
-const defaultuserLocationIcon =
-  new L.Icon({
-    iconUrl: userMarker2,
-    iconSize: [40, 40],
-    iconAnchor: [20, 40],
-    popupAnchor: [0, -40],
-  });
+const defaultuserLocationIcon = new L.Icon({
+  iconUrl: userMarker2,
+  iconSize: [40, 40],
+  iconAnchor: [20, 40],
+  popupAnchor: [0, -40],
+});
 
-function getDistance(
-  lat1,
-  lon1,
-  lat2,
-  lon2
-) {
+// Navigation marker: always points up on screen, because the map itself turns
+// to match the direction you're facing
+const navigationUserIcon = new L.DivIcon({
+  html: `<img src="${userMarker}" style="width:50px;height:50px;display:block;transform:rotate(var(--map-rotation, 0deg));transform-origin:center center;transition:var(--map-rotation-transition, none);" />`,
+  className: "",
+  iconSize: [50, 50],
+  iconAnchor: [25, 25],
+});
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// Shortest distance in meters from a point to the route line. Measures to the
+// line segments, not just the route's corner points, so being on a long
+// straight stretch between two points doesn't look like being off route.
+function distanceToRoute(lat, lon, coords) {
   const R = 6371000;
+  const cosLat = Math.cos((lat * Math.PI) / 180);
 
-  const dLat =
-    ((lat2 - lat1) * Math.PI) /
-    180;
+  // Flat x/y in meters with the user at (0, 0) - accurate over short distances
+  const toXY = ([pLat, pLon]) => [
+    (((pLon - lon) * Math.PI) / 180) * R * cosLat,
+    (((pLat - lat) * Math.PI) / 180) * R,
+  ];
 
-  const dLon =
-    ((lon2 - lon1) * Math.PI) /
-    180;
+  let [ax, ay] = toXY(coords[0]);
 
-  const a =
-    Math.sin(dLat / 2) *
-      Math.sin(dLat / 2) +
-    Math.cos(
-      (lat1 * Math.PI) / 180
-    ) *
-      Math.cos(
-        (lat2 * Math.PI) / 180
-      ) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+  if (coords.length === 1) {
+    return Math.hypot(ax, ay);
+  }
 
-  return (
-    R *
-    2 *
-    Math.atan2(
-      Math.sqrt(a),
-      Math.sqrt(1 - a)
-    )
-  );
+  let min = Infinity;
+
+  for (let i = 1; i < coords.length; i++) {
+    const [bx, by] = toXY(coords[i]);
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lengthSq = dx * dx + dy * dy;
+
+    // Closest point on segment A-B to the origin, clamped to the segment
+    let t = lengthSq === 0 ? 0 : -(ax * dx + ay * dy) / lengthSq;
+    t = Math.max(0, Math.min(1, t));
+
+    const distance = Math.hypot(ax + t * dx, ay + t * dy);
+    if (distance < min) min = distance;
+
+    ax = bx;
+    ay = by;
+  }
+
+  return min;
 }
 
-function ChangeView({
-  center,
-  showRoute,
-  navigationMode,
-}) {
+// Turns a heading that wraps around (359 -> 1) into a continuous angle
+// (359 -> 361), so the map turns the short way instead of spinning almost
+// a full circle backwards.
+function useContinuousHeading(heading, enabled) {
+  const [value, setValue] = useState(0);
+  const lastRef = useRef(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      lastRef.current = null;
+      setValue(0);
+      return;
+    }
+
+    const next = (((Number(heading) || 0) % 360) + 360) % 360;
+
+    if (lastRef.current === null) {
+      setValue(next);
+    } else {
+      const delta = ((next - lastRef.current + 540) % 360) - 180;
+      setValue((current) => current + delta);
+    }
+
+    lastRef.current = next;
+  }, [heading, enabled]);
+
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Map helper components (must live inside <MapContainer>)
+// ---------------------------------------------------------------------------
+
+function ChangeView({ center, showRoute, navigationMode }) {
   const map = useMap();
 
   useEffect(() => {
-    if (
-      !showRoute &&
-      !navigationMode
-    ) {
+    if (!showRoute && !navigationMode) {
       map.flyTo(center, 15, {
         duration: 1.5,
       });
     }
-  }, [
-    center,
-    map,
-    showRoute,
-    navigationMode,
-  ]);
+  }, [center, map, showRoute, navigationMode]);
 
   return null;
 }
@@ -113,39 +184,73 @@ function FitBounds({ routeCoords }) {
   return null;
 }
 
-function NavigationFollow({
-  userLocation,
-  navigationMode,
-}) {
+function NavigationFollow({ userLocation, navigationMode }) {
   const map = useMap();
 
   useEffect(() => {
-    if (
-      !navigationMode ||
-      !userLocation
-    ) {
+    if (!navigationMode || !userLocation) {
       return;
     }
 
-    map.flyTo(
-      [
-        Number(userLocation.lat),
-        Number(userLocation.lon),
-      ],
-      18,
-      {
-        animate: true,
-        duration: 1,
-      }
-    );
-  }, [
-    navigationMode,
-    userLocation,
-    map,
-  ]);
+    map.flyTo([Number(userLocation.lat), Number(userLocation.lon)], 18, {
+      animate: true,
+      duration: 1,
+    });
+  }, [navigationMode, userLocation, map]);
 
   return null;
 }
+
+// Leaflet only re-measures its container on window resize. The map container
+// grows/shrinks when navigation starts/stops, so tell it to re-measure.
+function SyncMapSize({ sizeKey }) {
+  const map = useMap();
+
+  useLayoutEffect(() => {
+    map.invalidateSize({ animate: false });
+  }, [map, sizeKey]);
+
+  return null;
+}
+
+// While the map is rotated, Leaflet would read drags and pinches in the wrong
+// direction, and while navigating the map follows you anyway - so turn manual
+// panning and zooming off during navigation.
+function LockInteractions({ locked }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const handlers = [
+      map.dragging,
+      map.touchZoom,
+      map.doubleClickZoom,
+      map.scrollWheelZoom,
+      map.boxZoom,
+      map.keyboard,
+    ];
+
+    handlers.forEach((handler) => {
+      if (locked) {
+        handler.disable();
+      } else {
+        handler.enable();
+      }
+    });
+  }, [locked, map]);
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// MapView
+// ---------------------------------------------------------------------------
+
+const rootStyle = {
+  position: "relative",
+  width: "100%",
+  height: "100%",
+  overflow: "hidden",
+};
 
 function MapView({
   searchedLocation,
@@ -155,10 +260,19 @@ function MapView({
   heading,
   offRouteSound,
 }) {
-  const [routeCoords, setRouteCoords] =
-    useState([]);
+  const [routeCoords, setRouteCoords] = useState([]);
 
+  // Bumped to ask for a fresh route from the user's current position (reroute)
+  const [routeVersion, setRouteVersion] = useState(0);
+
+  const [rootSize, setRootSize] = useState({ width: 0, height: 0 });
+
+  const rootRef = useRef(null);
   const audioRef = useRef(null);
+  const userLocationRef = useRef(userLocation);
+
+  // true from the moment you leave the route until you're back on it
+  const isOffRouteRef = useRef(false);
 
   // How many off-route events have happened in the current navigation session
   const offRouteCountRef = useRef(0);
@@ -166,59 +280,84 @@ function MapView({
   // Timer that cuts the warning sound short for the first two off-route events
   const clipTimeoutRef = useRef(null);
 
-  const [
-    hasPlayedWarning,
-    setHasPlayedWarning,
-  ] = useState(false);
+  const rotation = useContinuousHeading(heading, navigationMode);
 
-  const userLocationIcon =
-    useMemo(
-      () =>
-        new L.DivIcon({
-          html: `
-            <img
-              src="${userMarker}"
-              style="
-                width:50px;
-                height:50px;
-                transform: rotate(${
-                  heading || 0
-                }deg);
-                transform-origin:center center;
-                transition:transform .25s ease;
-              "
-            />
-          `,
-          className: "",
-          iconSize: [50, 50],
-          iconAnchor: [25, 25],
-        }),
-      [heading]
-    );
+  const hasUserLocation = Boolean(userLocation);
 
   const center = searchedLocation
-    ? [
-        Number(searchedLocation.lat),
-        Number(searchedLocation.lon),
-      ]
+    ? [Number(searchedLocation.lat), Number(searchedLocation.lon)]
     : userLocation
-    ? [
-        Number(userLocation.lat),
-        Number(userLocation.lon),
-      ]
+    ? [Number(userLocation.lat), Number(userLocation.lon)]
     : [22.5726, 88.3639];
 
+  // Keep the latest location in a ref so the route request below can read it
+  // without re-running on every GPS update
   useEffect(() => {
-    if (offRouteSound) {
-      audioRef.current =
-        new Audio(offRouteSound);
-    }
+    userLocationRef.current = userLocation;
+  }, [userLocation]);
+
+  // Measure the area the map occupies
+  useEffect(() => {
+    const element = rootRef.current;
+    if (!element) return;
+
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setRootSize({ width, height });
+    });
+
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // Off-route sound
+  useEffect(() => {
+    if (!offRouteSound) return;
+
+    const audio = new Audio(offRouteSound);
+    audio.preload = "auto";
+    audioRef.current = audio;
+
+    // Mobile browsers (iOS Safari especially) only allow code to play a sound
+    // if that audio element was played during a tap at least once. Warnings
+    // are triggered by GPS, not a tap, so do a silent play/pause on the first
+    // touch or click to unlock it.
+    const events = ["pointerdown", "touchend", "click"];
+
+    const unlock = () => {
+      events.forEach((name) => window.removeEventListener(name, unlock));
+
+      audio.muted = true;
+      audio
+        .play()
+        .then(() => {
+          audio.pause();
+          audio.currentTime = 0;
+        })
+        .catch(() => {})
+        .finally(() => {
+          audio.muted = false;
+        });
+    };
+
+    events.forEach((name) => window.addEventListener(name, unlock));
+
+    return () => {
+      events.forEach((name) => window.removeEventListener(name, unlock));
+      audio.pause();
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
+    };
   }, [offRouteSound]);
 
-  // Start counting off-route events from zero for each navigation session
+  // Start every navigation session with a clean slate
   useEffect(() => {
     if (!navigationMode) {
       offRouteCountRef.current = 0;
+      isOffRouteRef.current = false;
+      clearTimeout(clipTimeoutRef.current);
+      audioRef.current?.pause();
     }
   }, [navigationMode]);
 
@@ -230,246 +369,237 @@ function MapView({
     };
   }, []);
 
+  // Fetch the route. This deliberately does NOT re-run on every GPS update:
+  // if it did, the route would be redrawn starting from wherever you are right
+  // now, so you could never be far from it. It runs when the destination
+  // changes, when directions or navigation are switched on, when your
+  // location first becomes known, and when a reroute is requested.
   useEffect(() => {
-    const fetchRoute =
-      async () => {
-        if (
-          !showRoute ||
-          !userLocation ||
-          !searchedLocation
-        ) {
-          setRouteCoords([]);
-          return;
-        }
+    const start = userLocationRef.current;
 
-        try {
-          const response =
-            await fetch(
-              `https://router.project-osrm.org/route/v1/driving/${userLocation.lon},${userLocation.lat};${searchedLocation.lon},${searchedLocation.lat}?overview=full&geometries=geojson`
-            );
-
-          const data =
-            await response.json();
-
-          if (
-            !data.routes ||
-            !data.routes.length
-          ) {
-            return;
-          }
-
-          const coords =
-            data.routes[0].geometry.coordinates.map(
-              ([lng, lat]) => [
-                lat,
-                lng,
-              ]
-            );
-
-          setRouteCoords(coords);
-        } catch (error) {
-          console.error(error);
-        }
-      };
-
-    fetchRoute();
-  }, [
-    showRoute,
-    userLocation,
-    searchedLocation,
-  ]);
-
-  useEffect(() => {
-    if (
-      !navigationMode ||
-      !userLocation ||
-      routeCoords.length === 0
-    ) {
+    if (!showRoute || !start || !searchedLocation) {
+      setRouteCoords([]);
       return;
     }
 
-    let minDistance =
-      Infinity;
+    let cancelled = false;
 
-    routeCoords.forEach(
-      ([lat, lon]) => {
-        const distance =
-          getDistance(
-            Number(userLocation.lat),
-            Number(userLocation.lon),
-            lat,
-            lon
-          );
+    const fetchRoute = async () => {
+      try {
+        const response = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/${start.lon},${start.lat};${searchedLocation.lon},${searchedLocation.lat}?overview=full&geometries=geojson`
+        );
 
-        minDistance =
-          Math.min(
-            minDistance,
-            distance
-          );
+        const data = await response.json();
+
+        if (cancelled || !data.routes || !data.routes.length) {
+          return;
+        }
+
+        const coords = data.routes[0].geometry.coordinates.map(
+          ([lng, lat]) => [lat, lng]
+        );
+
+        setRouteCoords(coords);
+      } catch (error) {
+        if (!cancelled) {
+          console.error(error);
+        }
       }
+    };
+
+    fetchRoute();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showRoute, hasUserLocation, searchedLocation, navigationMode, routeVersion]);
+
+  // Off-route detection
+  useEffect(() => {
+    if (!navigationMode || !userLocation || routeCoords.length === 0) {
+      return;
+    }
+
+    const distance = distanceToRoute(
+      Number(userLocation.lat),
+      Number(userLocation.lon),
+      routeCoords
     );
 
-    if (
-      minDistance > 20 &&
-      !hasPlayedWarning
-    ) {
+    if (!isOffRouteRef.current && distance > OFF_ROUTE_METERS) {
+      // Just left the route: this is one off-route event
+      isOffRouteRef.current = true;
+      offRouteCountRef.current += 1;
+
       const audio = audioRef.current;
 
       if (audio) {
-        offRouteCountRef.current += 1;
-
         // A new warning replaces any pending clip timer from an earlier one,
         // so a leftover timer can't cut off a later full-length playback
         clearTimeout(clipTimeoutRef.current);
 
         audio.currentTime = 0;
-        audio.play().catch(() => {});
+        audio.play().catch((error) => {
+          console.warn("Off-route sound could not play:", error);
+        });
 
-        // First two off-route events: cut the sound off after 1.5 seconds.
+        // First two events: cut the sound off after 1.5 seconds.
         // From the third on, let it play to the end.
-        if (offRouteCountRef.current <= 2) {
+        if (offRouteCountRef.current <= SHORT_WARNING_COUNT) {
           clipTimeoutRef.current = setTimeout(() => {
             audio.pause();
-          }, 1500);
+          }, SHORT_WARNING_MS);
         }
       }
 
-      setHasPlayedWarning(
-        true
-      );
+      // Get a new route from where you are now
+      setRouteVersion((version) => version + 1);
+    } else if (isOffRouteRef.current && distance <= BACK_ON_ROUTE_METERS) {
+      // Back on the route: the next time you leave it counts as a new event
+      isOffRouteRef.current = false;
     }
+  }, [userLocation, routeCoords, navigationMode]);
 
-    if (
-      minDistance <= 20
-    ) {
-      setHasPlayedWarning(
-        false
-      );
-    }
-  }, [
-    userLocation,
-    routeCoords,
-    navigationMode,
-    hasPlayedWarning,
-  ]);
+  // -------------------------------------------------------------------------
+  // Rotating the map for navigation
+  //
+  // The map is placed in a square wrapper as wide as the screen's diagonal and
+  // turned by -heading, so whichever way you face is "up" on screen. The
+  // wrapper is that big so its corners never leave blank gaps once rotated.
+  // -------------------------------------------------------------------------
+
+  const isRotating =
+    navigationMode && rootSize.width > 0 && rootSize.height > 0;
+
+  const diagonal = Math.ceil(Math.hypot(rootSize.width, rootSize.height));
+
+  const rotatorStyle = isRotating
+    ? {
+        position: "absolute",
+        top: "50%",
+        left: "50%",
+        width: diagonal,
+        height: diagonal,
+        marginTop: -diagonal / 2,
+        marginLeft: -diagonal / 2,
+        transform: `rotate(${-rotation}deg)`,
+        transition: ROTATION_TRANSITION,
+        willChange: "transform",
+        "--map-rotation": `${rotation}deg`,
+        "--map-rotation-transition": ROTATION_TRANSITION,
+      }
+    : {
+        width: "100%",
+        height: "100%",
+        "--map-rotation": "0deg",
+        "--map-rotation-transition": "none",
+      };
+
+  const sizeKey = isRotating
+    ? `rotating-${diagonal}`
+    : `flat-${rootSize.width}x${rootSize.height}`;
 
   return (
-    <MapContainer
-      center={center}
-      zoom={15}
-      className="map-container"
-    >
-      <ChangeView
-        center={center}
-        showRoute={showRoute}
-        navigationMode={
-          navigationMode
-        }
-      />
+    <div ref={rootRef} style={rootStyle}>
+      {isRotating && <style>{NAV_MODE_CSS}</style>}
 
-      <TileLayer
-        attribution="© OpenStreetMap contributors"
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
-
-      {navigationMode &&
-        userLocation && (
-          <NavigationFollow
-            userLocation={
-              userLocation
-            }
-            navigationMode={
-              navigationMode
-            }
-          />
-        )}
-
-      {showRoute &&
-        routeCoords.length > 0 && (
-          <>
-            {!navigationMode && (
-              <FitBounds
-                routeCoords={
-                  routeCoords
-                }
-              />
-            )}
-
-            <Polyline
-              positions={routeCoords}
-              pathOptions={{
-                color: "#1a73e8",
-                weight: 6,
-                opacity: 0.9,
-              }}
-            />
-          </>
-        )}
-
-      {searchedLocation && (
-        <Marker
-          position={[
-            Number(
-              searchedLocation.lat
-            ),
-            Number(
-              searchedLocation.lon
-            ),
-          ]}
-          icon={
-            searchLocationIcon
-          }
+      <div className="map-rotator" style={rotatorStyle}>
+        <MapContainer
+          center={center}
+          zoom={15}
+          className="map-container"
+          style={{ width: "100%", height: "100%" }}
         >
-          <Popup>
-            {
-              searchedLocation.display_name
-            }
-          </Popup>
-        </Marker>
+          <ChangeView
+            center={center}
+            showRoute={showRoute}
+            navigationMode={navigationMode}
+          />
+
+          <SyncMapSize sizeKey={sizeKey} />
+
+          <LockInteractions locked={isRotating} />
+
+          <TileLayer
+            attribution="© OpenStreetMap contributors"
+            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          />
+
+          {navigationMode && userLocation && (
+            <NavigationFollow
+              userLocation={userLocation}
+              navigationMode={navigationMode}
+            />
+          )}
+
+          {showRoute && routeCoords.length > 0 && (
+            <>
+              {!navigationMode && <FitBounds routeCoords={routeCoords} />}
+
+              <Polyline
+                positions={routeCoords}
+                pathOptions={{
+                  color: "#1a73e8",
+                  weight: 6,
+                  opacity: 0.9,
+                }}
+              />
+            </>
+          )}
+
+          {searchedLocation && (
+            <Marker
+              position={[
+                Number(searchedLocation.lat),
+                Number(searchedLocation.lon),
+              ]}
+              icon={searchLocationIcon}
+            >
+              <Popup>{searchedLocation.display_name}</Popup>
+            </Marker>
+          )}
+
+          {userLocation && !navigationMode && (
+            <Marker
+              position={[Number(userLocation.lat), Number(userLocation.lon)]}
+              icon={defaultuserLocationIcon}
+            >
+              <Popup>Your Location</Popup>
+            </Marker>
+          )}
+
+          {userLocation && navigationMode && (
+            <Marker
+              position={[Number(userLocation.lat), Number(userLocation.lon)]}
+              icon={navigationUserIcon}
+            >
+              <Popup>Your Location</Popup>
+            </Marker>
+          )}
+        </MapContainer>
+      </div>
+
+      {/* Leaflet's own attribution is hidden while the map is rotated, but the
+          OpenStreetMap credit has to stay visible */}
+      {isRotating && (
+        <div
+          style={{
+            position: "absolute",
+            right: 8,
+            bottom: "calc(8px + env(safe-area-inset-bottom, 0px))",
+            zIndex: 1000,
+            padding: "2px 6px",
+            fontSize: 11,
+            background: "rgba(255, 255, 255, 0.75)",
+            borderRadius: 4,
+            pointerEvents: "none",
+          }}
+        >
+          © OpenStreetMap contributors
+        </div>
       )}
-
-      {userLocation &&
-        !navigationMode && (
-          <Marker
-            position={[
-              Number(
-                userLocation.lat
-              ),
-              Number(
-                userLocation.lon
-              ),
-            ]}
-            icon={
-              defaultuserLocationIcon
-            }
-          >
-            <Popup>
-              Your Location
-            </Popup>
-          </Marker>
-        )}
-
-      {userLocation &&
-        navigationMode && (
-          <Marker
-            position={[
-              Number(
-                userLocation.lat
-              ),
-              Number(
-                userLocation.lon
-              ),
-            ]}
-            icon={
-              userLocationIcon
-            }
-          >
-            <Popup>
-              Your Location
-            </Popup>
-          </Marker>
-        )}
-    </MapContainer>
+    </div>
   );
 }
 
