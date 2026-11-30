@@ -265,6 +265,22 @@ function App() {
       return;
     }
 
+    // watchPosition already keeps userLocation fresh, so use it right away
+    // instead of waiting for a brand-new GPS fix
+    if (userLocation) {
+      setShowRoute(false);
+
+      setNavigationMode(false);
+
+      // Tell MapView to fly to the user's location, even if it is already
+      // focused there or the user has dragged/pinched away
+      setRecenterSignal((n) => n + 1);
+
+      return;
+    }
+
+    // No location yet (for example the watcher is still waiting for an
+    // accurate enough fix): ask once, accepting a recent cached position
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setUserLocation({
@@ -278,14 +294,17 @@ function App() {
 
         setNavigationMode(false);
 
-        // Tell MapView to fly to the user's location, even if it is already
-        // focused there or the user has dragged/pinched away
         setRecenterSignal((n) => n + 1);
       },
       () => {
         alert(
           "Unable to fetch location."
         );
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 10000,
+        timeout: 10000,
       }
     );
   };
