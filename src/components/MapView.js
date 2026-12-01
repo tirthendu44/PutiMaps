@@ -19,12 +19,15 @@ import L from "leaflet";
 import destinationMarker from "../assets/PinLocation.gif";
 import userMarker from "../assets/putiLocator.png";
 import userMarker2 from "../assets/user.png";
+import offRouteMarker from "../assets/putiLocator_alternating.gif";
 
 import { preloadImage } from "../utils/preloadImage";
 
 // Marker images are only requested once a marker first appears, so they used
 // to pop in late. Start loading and decoding them as soon as the app starts.
-[destinationMarker, userMarker, userMarker2].forEach(preloadImage);
+[destinationMarker, userMarker, userMarker2, offRouteMarker].forEach(
+  preloadImage
+);
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -79,6 +82,16 @@ const defaultuserLocationIcon = new L.Icon({
 // to match the direction you're facing
 const navigationUserIcon = new L.DivIcon({
   html: `<img src="${userMarker}" style="width:50px;height:50px;display:block;transform:rotate(var(--map-rotation, 0deg));transform-origin:center center;transition:var(--map-rotation-transition, none);" />`,
+  className: "",
+  iconSize: [50, 50],
+  iconAnchor: [25, 25],
+});
+
+// Shown instead of the navigation marker while the off-route sound plays.
+// Same size, anchor and counter-rotation as navigationUserIcon so the marker
+// doesn't jump when it swaps.
+const offRouteUserIcon = new L.DivIcon({
+  html: `<img src="${offRouteMarker}" style="width:50px;height:50px;display:block;transform:rotate(var(--map-rotation, 0deg));transform-origin:center center;transition:var(--map-rotation-transition, none);" />`,
   className: "",
   iconSize: [50, 50],
   iconAnchor: [25, 25],
@@ -380,6 +393,10 @@ function MapView({
 
   const [rootSize, setRootSize] = useState({ width: 0, height: 0 });
 
+  // true only while the off-route sound is actually playing. Drives which
+  // marker is shown for the user during navigation.
+  const [isWarningPlaying, setIsWarningPlaying] = useState(false);
+
   const rootRef = useRef(null);
   const audioRef = useRef(null);
   const userLocationRef = useRef(userLocation);
@@ -465,6 +482,13 @@ function MapView({
     audio.preload = "auto";
     audioRef.current = audio;
 
+    // The marker goes back to normal whenever the sound stops: it played to
+    // the end, or it was cut short / paused.
+    const handleSoundStopped = () => setIsWarningPlaying(false);
+
+    audio.addEventListener("ended", handleSoundStopped);
+    audio.addEventListener("pause", handleSoundStopped);
+
     // Mobile browsers (iOS Safari especially) only allow code to play a sound
     // if that audio element was played during a tap at least once. Warnings
     // are triggered by GPS, not a tap, so do a silent play/pause on the first
@@ -491,6 +515,11 @@ function MapView({
 
     return () => {
       events.forEach((name) => window.removeEventListener(name, unlock));
+
+      // Detach first so pausing here doesn't update state after cleanup
+      audio.removeEventListener("ended", handleSoundStopped);
+      audio.removeEventListener("pause", handleSoundStopped);
+
       audio.pause();
       if (audioRef.current === audio) {
         audioRef.current = null;
@@ -505,6 +534,7 @@ function MapView({
       isOffRouteRef.current = false;
       clearTimeout(clipTimeoutRef.current);
       audioRef.current?.pause();
+      setIsWarningPlaying(false);
     }
   }, [navigationMode]);
 
@@ -587,9 +617,20 @@ function MapView({
         clearTimeout(clipTimeoutRef.current);
 
         audio.currentTime = 0;
-        audio.play().catch((error) => {
-          console.warn("Off-route sound could not play:", error);
-        });
+
+        audio
+          .play()
+          .then(() => {
+            // The sound really started, so show the warning marker with it.
+            // (If the browser blocked the sound, there is no marker change
+            // either, so the two always go together.)
+            if (!audio.paused && !audio.ended) {
+              setIsWarningPlaying(true);
+            }
+          })
+          .catch((error) => {
+            console.warn("Off-route sound could not play:", error);
+          });
 
         // First two events: cut the sound off after 1.5 seconds.
         // From the third on, let it play to the end.
@@ -730,7 +771,11 @@ function MapView({
           {userLocation && navActive && (
             <Marker
               position={[Number(userLocation.lat), Number(userLocation.lon)]}
-              icon={navigationUserIcon}
+              icon={
+                navigationMode && isWarningPlaying
+                  ? offRouteUserIcon
+                  : navigationUserIcon
+              }
             >
               <Popup>Your Location</Popup>
             </Marker>
