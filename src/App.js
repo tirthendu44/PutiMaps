@@ -11,6 +11,7 @@ import { preloadImage } from "./utils/preloadImage";
 import {
   searchLocation,
   searchPOI,
+  searchPhoton,
 } from "./services/locationApi";
 
 import myLocationIcon from "./assets/my-location.png";
@@ -378,6 +379,10 @@ function App() {
     };
   }, []);
 
+  // `query` is either:
+  //   - a string the user typed, or
+  //   - a location object ({ lat, lon, display_name }) picked from the
+  //     suggestions, which already has coordinates and needs no lookup
   const handleSearch =
     async (query) => {
       // Don't let a search change the destination while navigating
@@ -385,26 +390,42 @@ function App() {
         return;
       }
 
-      let result =
-        await searchLocation(query);
+      let result = null;
 
-      if (
-        !result &&
-        userLocation
-      ) {
-        const poiResults =
-          await searchPOI(
-            query,
-            userLocation.lat,
-            userLocation.lon
-          );
+      if (query && typeof query === "object") {
+        // Picked from suggestions: coordinates are already known
+        result = query;
+      } else {
+        // Typed search: try Nominatim, then Photon, then nearby POIs
+        result =
+          await searchLocation(query);
+
+        if (!result) {
+          result =
+            await searchPhoton(
+              query,
+              userLocation
+            );
+        }
 
         if (
-          poiResults &&
-          poiResults.length > 0
+          !result &&
+          userLocation
         ) {
-          result =
-            poiResults[0];
+          const poiResults =
+            await searchPOI(
+              query,
+              userLocation.lat,
+              userLocation.lon
+            );
+
+          if (
+            poiResults &&
+            poiResults.length > 0
+          ) {
+            result =
+              poiResults[0];
+          }
         }
       }
 
