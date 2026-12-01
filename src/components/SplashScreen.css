@@ -26,6 +26,11 @@
   width: clamp(130px, 34vw, 200px);
   height: auto;
   user-select: none;
+  opacity: 0;
+}
+
+.splash__pin--ready {
+  opacity: 1;
   animation: splash-drop 0.9s cubic-bezier(0.22, 1.2, 0.36, 1) both;
 }
 
@@ -75,7 +80,7 @@
 
 /* Keep the loading bar (it's information) but drop the drop-in motion */
 @media (prefers-reduced-motion: reduce) {
-  .splash__pin {
+  .splash__pin--ready {
     animation: none;
   }
 }

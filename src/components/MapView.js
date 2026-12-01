@@ -20,6 +20,12 @@ import destinationMarker from "../assets/PinLocation.gif";
 import userMarker from "../assets/putiLocator.png";
 import userMarker2 from "../assets/user.png";
 
+import { preloadImage } from "../utils/preloadImage";
+
+// Marker images are only requested once a marker first appears, so they used
+// to pop in late. Start loading and decoding them as soon as the app starts.
+[destinationMarker, userMarker, userMarker2].forEach(preloadImage);
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -218,7 +224,7 @@ function FitBounds({ routeCoords }) {
   return null;
 }
 
-function NavigationFollow({ userLocation, navigationMode }) {
+function NavigationFollow({ userLocation, navigationMode, instant = false }) {
   const map = useMap();
 
   useEffect(() => {
@@ -226,11 +232,20 @@ function NavigationFollow({ userLocation, navigationMode }) {
       return;
     }
 
-    map.flyTo([Number(userLocation.lat), Number(userLocation.lon)], 18, {
+    const target = [Number(userLocation.lat), Number(userLocation.lon)];
+
+    if (instant) {
+      // While the loading screen covers the map, nobody sees the animation, so
+      // skip it. It keeps the main thread free for the loading gif.
+      map.setView(target, 18, { animate: false });
+      return;
+    }
+
+    map.flyTo(target, 18, {
       animate: true,
       duration: 1,
     });
-  }, [navigationMode, userLocation, map]);
+  }, [navigationMode, userLocation, map, instant]);
 
   return null;
 }
@@ -280,6 +295,10 @@ function NavigationReadyReporter({ onReady }) {
     });
 
     map.on("moveend", handleMoveEnd);
+
+    // The map may already be at street level (an instant jump can finish
+    // before this component starts listening), so check right away
+    handleMoveEnd();
 
     return () => {
       clearTimeout(graceTimer);
@@ -667,6 +686,7 @@ function MapView({
             <NavigationFollow
               userLocation={userLocation}
               navigationMode={navActive}
+              instant={prepareNavigation && !navigationMode}
             />
           )}
 

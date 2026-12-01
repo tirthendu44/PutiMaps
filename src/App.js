@@ -6,6 +6,11 @@ import SearchBar from "./components/SearchBar";
 import MapView from "./components/MapView";
 import SplashScreen from "./components/SplashScreen";
 import { getGifDuration } from "./utils/gifDuration";
+import { preloadImage } from "./utils/preloadImage";
+
+// Fetch and decode the loading gif up front so it plays smoothly from its
+// first frame instead of loading while it is already on screen
+preloadImage(loadingCar);
 
 import {
   searchLocation,
@@ -266,6 +271,11 @@ function App() {
     let handleOrientation = null;
     let cancelled = false;
 
+    // The compass can fire dozens of times per second and every update
+    // re-renders the app and map. Only pass on meaningful changes.
+    let lastHeading = null;
+    let lastHeadingTime = 0;
+
     const enableOrientation =
       async () => {
         try {
@@ -306,11 +316,38 @@ function App() {
                   event.alpha;
               }
 
-              setHeading(
+              const rounded =
                 Math.round(
                   currentHeading
-                )
-              );
+                );
+
+              const now =
+                performance.now();
+
+              // Smallest angle between the new and last heading (handles
+              // the 359 -> 1 wrap-around)
+              const change =
+                lastHeading === null
+                  ? 360
+                  : Math.abs(
+                      ((rounded -
+                        lastHeading +
+                        540) %
+                        360) -
+                        180
+                    );
+
+              if (
+                change < 2 ||
+                now - lastHeadingTime < 100
+              ) {
+                return;
+              }
+
+              lastHeading = rounded;
+              lastHeadingTime = now;
+
+              setHeading(rounded);
             };
 
           window.addEventListener(

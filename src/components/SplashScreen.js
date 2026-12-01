@@ -17,6 +17,18 @@ function SplashScreen({ progress = 0, onDone }) {
   const [timedOut, setTimedOut] = useState(false);
   const [leaving, setLeaving] = useState(false);
 
+  // The pin only appears once its image has fully loaded, so it never paints
+  // in piece by piece
+  const [pinReady, setPinReady] = useState(false);
+  const pinRef = useRef(null);
+
+  useEffect(() => {
+    // Covers an image that finished loading before the load handler attached
+    if (pinRef.current?.complete) {
+      setPinReady(true);
+    }
+  }, []);
+
   // Keep the latest callback in a ref so timers are never restarted by a
   // parent re-render
   const onDoneRef = useRef(onDone);
@@ -57,7 +69,15 @@ function SplashScreen({ progress = 0, onDone }) {
       }}
       aria-busy={!complete}
     >
-      <img src={pin} alt="" className="splash__pin" draggable="false" />
+      <img
+        ref={pinRef}
+        src={pin}
+        alt=""
+        className={`splash__pin ${pinReady ? "splash__pin--ready" : ""}`}
+        draggable="false"
+        decoding="async"
+        onLoad={() => setPinReady(true)}
+      />
 
       <h1 className="splash__title">PutiMaps</h1>
 
