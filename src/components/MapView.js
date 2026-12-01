@@ -294,6 +294,7 @@ function MapView({
   heading,
   offRouteSound,
   recenterSignal = 0,
+  onTilesLoaded,
 }) {
   const [routeCoords, setRouteCoords] = useState([]);
 
@@ -593,6 +594,10 @@ function MapView({
           <TileLayer
             attribution="© OpenStreetMap contributors"
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            eventHandlers={{
+              // Fires when all tiles currently in view have loaded
+              load: () => onTilesLoaded?.(),
+            }}
           />
 
           {navigationMode && userLocation && (

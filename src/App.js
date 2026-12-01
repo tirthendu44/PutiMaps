@@ -1,9 +1,10 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 
 import "./App.css";
 
 import SearchBar from "./components/SearchBar";
 import MapView from "./components/MapView";
+import SplashScreen from "./components/SplashScreen";
 
 import {
   searchLocation,
@@ -36,6 +37,57 @@ function App() {
     setIsLoadingNavigation,
   ] = useState(false);
 
+  // Loading screen shown when the site opens
+  const [showSplash, setShowSplash] =
+    useState(true);
+
+  const handleSplashDone = useCallback(() => {
+    setShowSplash(false);
+  }, []);
+
+  // Real loading milestones that drive the splash screen's bar
+  const [pageLoaded, setPageLoaded] =
+    useState(false);
+
+  const [locationSettled, setLocationSettled] =
+    useState(false);
+
+  const [tilesLoaded, setTilesLoaded] =
+    useState(false);
+
+  const handleTilesLoaded = useCallback(() => {
+    setTilesLoaded(true);
+  }, []);
+
+  // Page assets and fonts finished loading
+  useEffect(() => {
+    let cancelled = false;
+
+    const pageReady = new Promise((resolve) => {
+      if (document.readyState === "complete") {
+        resolve();
+      } else {
+        window.addEventListener("load", resolve, {
+          once: true,
+        });
+      }
+    });
+
+    const fontsReady = document.fonts?.ready
+      ? document.fonts.ready
+      : Promise.resolve();
+
+    Promise.all([pageReady, fontsReady])
+      .catch(() => {})
+      .then(() => {
+        if (!cancelled) setPageLoaded(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Bumped every time the "my location" button is pressed. MapView flies to
   // the user's location whenever this number changes.
   const [recenterSignal, setRecenterSignal] =
@@ -54,6 +106,9 @@ function App() {
     const watchId =
       navigator.geolocation.watchPosition(
         (position) => {
+
+          // The device has responded with a reading (even a rough one)
+          setLocationSettled(true);
 
           if (
             position.coords.accuracy > 50
@@ -108,6 +163,9 @@ function App() {
         },
         (error) => {
           console.error(error);
+
+          // Location failed, so there is nothing more to wait for
+          setLocationSettled(true);
 
           alert(
             "Location access denied"
@@ -330,6 +388,17 @@ function App() {
   return (
     <div className="app">
 
+      {showSplash && (
+        <SplashScreen
+          progress={
+            (pageLoaded ? 20 : 0) +
+            (locationSettled ? 40 : 0) +
+            (tilesLoaded ? 40 : 0)
+          }
+          onDone={handleSplashDone}
+        />
+      )}
+
       <SearchBar
         onSearch={handleSearch}
         userLocation={userLocation}
@@ -426,6 +495,9 @@ function App() {
         offRouteSound={wawawa}
         recenterSignal={
           recenterSignal
+        }
+        onTilesLoaded={
+          handleTilesLoaded
         }
       />
 
