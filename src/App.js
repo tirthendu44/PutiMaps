@@ -8,10 +8,6 @@ import SplashScreen from "./components/SplashScreen";
 import { getGifDuration } from "./utils/gifDuration";
 import { preloadImage } from "./utils/preloadImage";
 
-// Fetch and decode the loading gif up front so it plays smoothly from its
-// first frame instead of loading while it is already on screen
-preloadImage(loadingCar);
-
 import {
   searchLocation,
   searchPOI,
@@ -21,6 +17,10 @@ import myLocationIcon from "./assets/my-location.png";
 import directionIcon from "./assets/direction.png";
 import loadingCar from "./assets/loading_car.gif";
 import wawawa from "./assets/wawawa.ogg";
+
+// Fetch and decode the loading gif up front so it plays smoothly from its
+// first frame instead of loading while it is already on screen
+preloadImage(loadingCar);
 
 function App() {
   const [searchedLocation, setSearchedLocation] =
