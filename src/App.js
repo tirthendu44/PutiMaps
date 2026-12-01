@@ -5,6 +5,7 @@ import "./App.css";
 import SearchBar from "./components/SearchBar";
 import MapView from "./components/MapView";
 import SplashScreen from "./components/SplashScreen";
+import { getGifDuration } from "./utils/gifDuration";
 
 import {
   searchLocation,
@@ -101,6 +102,82 @@ function App() {
     navigationLockedRef.current =
       navigationMode || isLoadingNavigation;
   }, [navigationMode, isLoadingNavigation]);
+
+  // -------------------------------------------------------------------------
+  // Starting navigation
+  //
+  // Tapping the drive button shows the loading car. While it plays, MapView
+  // gets the map ready (zoomed in, rotated, tiles loaded). Navigation starts
+  // only when BOTH are finished: the gif has played through once, and the map
+  // is ready.
+  // -------------------------------------------------------------------------
+
+  // Used until the gif's real length has been read from the file
+  const DEFAULT_GIF_MS = 3000;
+
+  // Extra time allowed for the map to get ready after the gif has finished
+  const READY_GRACE_MS = 4000;
+
+  const gifDurationRef = useRef(DEFAULT_GIF_MS);
+  const prepTimersRef = useRef([]);
+
+  const [gifDone, setGifDone] =
+    useState(false);
+
+  const [navReady, setNavReady] =
+    useState(false);
+
+  // Read how long one play-through of the gif lasts (this also warms the
+  // cache, so it starts instantly when shown)
+  useEffect(() => {
+    let cancelled = false;
+
+    fetch(loadingCar)
+      .then((response) => response.arrayBuffer())
+      .then((buffer) => {
+        const ms = getGifDuration(buffer);
+
+        if (!cancelled && ms > 0) {
+          gifDurationRef.current = ms;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const clearPrepTimers = useCallback(() => {
+    prepTimersRef.current.forEach(clearTimeout);
+    prepTimersRef.current = [];
+  }, []);
+
+  useEffect(() => clearPrepTimers, [clearPrepTimers]);
+
+  const handleNavigationReady = useCallback(() => {
+    setNavReady(true);
+  }, []);
+
+  const cancelNavigationPrep = useCallback(() => {
+    clearPrepTimers();
+    setIsLoadingNavigation(false);
+    setGifDone(false);
+    setNavReady(false);
+  }, [clearPrepTimers]);
+
+  // Both finished: switch to navigation
+  useEffect(() => {
+    if (isLoadingNavigation && gifDone && navReady) {
+      clearPrepTimers();
+
+      setIsLoadingNavigation(false);
+      setGifDone(false);
+      setNavReady(false);
+
+      setNavigationMode(true);
+    }
+  }, [isLoadingNavigation, gifDone, navReady, clearPrepTimers]);
 
   useEffect(() => {
     const watchId =
@@ -368,6 +445,8 @@ function App() {
   };
 
   const removeLocation = () => {
+    cancelNavigationPrep();
+
     setSearchedLocation(null);
 
     setShowRoute(false);
@@ -376,13 +455,26 @@ function App() {
   };
 
   const startNavigation = () => {
+    // Ignore extra taps while already getting ready
+    if (isLoadingNavigation) {
+      return;
+    }
+
+    clearPrepTimers();
+
+    setGifDone(false);
+    setNavReady(false);
     setIsLoadingNavigation(true);
 
-    setTimeout(() => {
-      setIsLoadingNavigation(false);
+    const gifMs = gifDurationRef.current;
 
-      setNavigationMode(true);
-    }, 3000);
+    prepTimersRef.current = [
+      // The gif has played through once
+      setTimeout(() => setGifDone(true), gifMs),
+
+      // Safety net: never wait on the map forever
+      setTimeout(() => setNavReady(true), gifMs + READY_GRACE_MS),
+    ];
   };
 
   return (
@@ -498,6 +590,12 @@ function App() {
         }
         onTilesLoaded={
           handleTilesLoaded
+        }
+        prepareNavigation={
+          isLoadingNavigation
+        }
+        onNavigationReady={
+          handleNavigationReady
         }
       />
 

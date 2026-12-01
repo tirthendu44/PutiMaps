@@ -235,6 +235,62 @@ function NavigationFollow({ userLocation, navigationMode }) {
   return null;
 }
 
+// Mounted while navigation is getting ready. Calls onReady once the map has
+// finished zooming in on the user and the tiles around them have loaded.
+function NavigationReadyReporter({ onReady }) {
+  const map = useMap();
+
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
+
+  useEffect(() => {
+    let finished = false;
+    let settled = false;
+    let graceTimer = null;
+    const tileLayers = [];
+
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      onReadyRef.current?.();
+    };
+
+    // Tiles finished loading after the map came to rest at street level
+    const handleTilesLoaded = () => {
+      if (settled) finish();
+    };
+
+    // The map stopped moving at street level. If every tile was already
+    // cached no new "load" event will come, so don't wait for one forever.
+    const handleMoveEnd = () => {
+      if (map.getZoom() < 18) return;
+
+      settled = true;
+      clearTimeout(graceTimer);
+      graceTimer = setTimeout(finish, 700);
+    };
+
+    map.eachLayer((layer) => {
+      if (layer instanceof L.TileLayer) {
+        layer.on("load", handleTilesLoaded);
+        tileLayers.push(layer);
+      }
+    });
+
+    map.on("moveend", handleMoveEnd);
+
+    return () => {
+      clearTimeout(graceTimer);
+      map.off("moveend", handleMoveEnd);
+      tileLayers.forEach((layer) => layer.off("load", handleTilesLoaded));
+    };
+  }, [map]);
+
+  return null;
+}
+
 // Leaflet only re-measures its container on window resize. The map container
 // grows/shrinks when navigation starts/stops, so tell it to re-measure.
 function SyncMapSize({ sizeKey }) {
@@ -295,6 +351,8 @@ function MapView({
   offRouteSound,
   recenterSignal = 0,
   onTilesLoaded,
+  prepareNavigation = false,
+  onNavigationReady,
 }) {
   const [routeCoords, setRouteCoords] = useState([]);
 
@@ -316,7 +374,12 @@ function MapView({
   // Timer that cuts the warning sound short for the first two off-route events
   const clipTimeoutRef = useRef(null);
 
-  const rotation = useContinuousHeading(heading, navigationMode);
+  // The map looks and behaves like navigation (zoomed in, rotated, locked)
+  // from the moment navigation starts getting ready, so everything is already
+  // in place when navigationMode actually turns on.
+  const navActive = navigationMode || prepareNavigation;
+
+  const rotation = useContinuousHeading(heading, navActive);
 
   const hasUserLocation = Boolean(userLocation);
 
@@ -535,7 +598,7 @@ function MapView({
   // -------------------------------------------------------------------------
 
   const isRotating =
-    navigationMode && rootSize.width > 0 && rootSize.height > 0;
+    navActive && rootSize.width > 0 && rootSize.height > 0;
 
   const diagonal = Math.ceil(Math.hypot(rootSize.width, rootSize.height));
 
@@ -584,7 +647,7 @@ function MapView({
             userLon={userLon}
             recenterSignal={recenterSignal}
             showRoute={showRoute}
-            navigationMode={navigationMode}
+            navigationMode={navActive}
           />
 
           <SyncMapSize sizeKey={sizeKey} />
@@ -600,16 +663,20 @@ function MapView({
             }}
           />
 
-          {navigationMode && userLocation && (
+          {navActive && userLocation && (
             <NavigationFollow
               userLocation={userLocation}
-              navigationMode={navigationMode}
+              navigationMode={navActive}
             />
+          )}
+
+          {prepareNavigation && routeCoords.length > 0 && (
+            <NavigationReadyReporter onReady={onNavigationReady} />
           )}
 
           {showRoute && routeCoords.length > 0 && (
             <>
-              {!navigationMode && <FitBounds routeCoords={routeCoords} />}
+              {!navActive && <FitBounds routeCoords={routeCoords} />}
 
               <Polyline
                 positions={routeCoords}
@@ -631,7 +698,7 @@ function MapView({
             </Marker>
           )}
 
-          {userLocation && !navigationMode && (
+          {userLocation && !navActive && (
             <Marker
               position={[Number(userLocation.lat), Number(userLocation.lon)]}
               icon={defaultuserLocationIcon}
@@ -640,7 +707,7 @@ function MapView({
             </Marker>
           )}
 
-          {userLocation && navigationMode && (
+          {userLocation && navActive && (
             <Marker
               position={[Number(userLocation.lat), Number(userLocation.lon)]}
               icon={navigationUserIcon}
